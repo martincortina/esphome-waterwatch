@@ -1,8 +1,7 @@
 # Setup after review
 
-Add `https://github.com/martincortina/esphome-waterwatch` to the Home Assistant app store repositories, then install
-**WaterWatch ESPHome OCR**. Leave MQTT publication disabled during calibration.
-The local-ZIP method below is an alternative for manual installations.
+This package is prepared locally. Installing it, flashing an ESP32, enabling capture
+or publishing MQTT are later deployment steps; none were performed while preparing it.
 
 1. Use the supplied `esphome/waterwatch-ai-thinker.yaml` as a **new** device, with its
    own Wi-Fi, native API encryption and OTA credentials in ESPHome `secrets.yaml`.
@@ -182,8 +181,9 @@ are meter-specific. The last five references plus any older active reference are
 retained. HA add-on backups contain them; configuration JSON alone does not contain
 reference photographs. Alignment is disabled by default on existing meters.
 
-The default recognizer uses pinned PP-OCRv5 text models. Optional last-decimal
-phase recognition is described below. Coupled carries and a labelled training gallery remain subsequent work. New mounts need validation.
+The default recognizer uses pinned PP-OCRv5 text models. The optional phase
+model measures rotating wheels. Recheck recognition on fresh photos after
+changing the mount.
 
 ## Recognition boundaries
 
@@ -193,6 +193,20 @@ Last-decimal phase recognition remains
 experimental and can reject intermediate or boundary positions. Optional landmark alignment only compensates
 small rigid camera movements; it does not guarantee recognition accuracy. Recognition
 scores and two-pass agreement do not establish real meter accuracy.
+
+When optical views disagree, WaterWatch keeps their supported digits and checks
+complete readings against the configured precision, coupled wheel carries, the
+last accepted reading and the maximum flow over the elapsed time. The typical
+flow from recent accepted readings orders comparable diagnostics. A reading
+with multiple plausible values stays unresolved. The result panel shows the
+raw OCR, candidate scores, reasons for eliminating hypotheses and any final
+value verified by a second, distinct photo.
+
+The configured maximum flow is a hard limit. An increase above the configured
+`max_step_m3` is a review threshold. A separate compatible photo can confirm an
+unusual increase within the maximum flow. Between photos, the reading must
+stay the same or advance at a physically possible rate. A baseline, a reset or
+a replacement remains an explicit operation.
 
 Unreadable, low-score, implausible, delayed and out-of-order candidates do not replace
 the last verified reading. An explicit baseline is required. Corrections are audited.
@@ -214,15 +228,15 @@ discovery/state or HA statistics. Use a reviewed cleanup/migration procedure if 
 ## Flash capture
 
 `source.flash` is optional; omitting it or setting it to `null` keeps HA reads only.
-Example for the supplied camera template (choose actual IDs for other devices):
+Example for the existing Water-Meter device (choose actual IDs for other devices):
 
 ```json
 {
   "kind": "home_assistant",
-  "camera_entity": "camera.waterwatch_camera_meter_camera",
+  "camera_entity": "camera.water_meter_meter_camera",
   "enabled": false,
   "flash": {
-    "light_entity": "light.waterwatch_camera_meter_illumination",
+    "light_entity": "light.water_meter_meter_illumination",
     "brightness_pct": 20,
     "settle_ms": 1500
   }
@@ -501,14 +515,19 @@ correlation is slightly higher. Conflicting reference angles still reject the
 result; the selected reference retains its original scores and uncertainty.
 
 
-### Bounded flash retries (0.13.3)
+### Bounded camera retries
 
-A flash capture may take up to three separate photos if OCR is ambiguous,
-unreadable, low-confidence or reports poor image quality. Each flash has the
-existing timeout and cleanup. A qualifying result uses all digits from one
-fresh photo; digits are never combined across frames or copied from history.
-Frozen/repeated images and changed configurations are rejected. Baseline, flow,
-timestamp and other validation rejections do not trigger additional photos.
+A camera check may take up to three separate photos when optical evidence is
+uncertain, a proposed reading needs confirmation, or a confident reading
+violates the physical history bounds. Each flash has its own timeout and
+cleanup. The final digits all need optical evidence in the selected image.
+Frozen frames and configuration changes stop the capture. Missing baselines
+and invalid timestamps also stop the capture.
+
+An uploaded image may leave a proposed reading in the ledger. A second upload
+with a fresh image and a compatible capture timestamp within two minutes can
+confirm it. **Check reading** and the uploaded-image test leave the ledger
+untouched.
 
 Intermediate OCR checks do not write readings or MQTT. A recorded cycle writes
 at most one final result; a test cycle writes none. Capture details list attempt

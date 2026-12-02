@@ -119,3 +119,8 @@ class WheelOCREngine:
                 except Exception as error:
                     raise NeuralOCRError("Rolling-wheel inference failed") from error
             return views
+
+    def recognize_exposure(self, patch):
+        # A modest lift adds shadow detail under uneven illumination. Keep the
+        # original geometry and retain this evidence separately from raw views.
+        return self.recognize(cv2.convertScaleAbs(patch, alpha=1.15, beta=5))

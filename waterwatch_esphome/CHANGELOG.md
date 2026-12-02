@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.15.0
+
+- Resolve optically supported readings with the last verified value, mechanical carries and maximum flow.
+- Confirm inferred readings and unusual increases with a distinct compatible photo.
+- Show raw OCR, candidate scores and rejected hypotheses in the result panel.
+
 ## 0.14.4
 
 - Verify dial readings under glare with matching luminance edges, colour support, and two independent references.

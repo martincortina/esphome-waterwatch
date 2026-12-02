@@ -14,6 +14,7 @@ from server.analog_ocr import recognize_dial
 from server.models import ROI, MeterConfig
 from server.neural_ocr import ASSIST_VIEWS, NeuralOCREngine, NeuralOCRError
 from server.reference_ocr import (
+    partial_glyph_candidates,
     recognize_calibrated_glyph,
     recognize_dial_edge_match,
     recognize_glare_resistant_dial,
@@ -424,6 +425,15 @@ class Pipeline:
                         diagnostics[-1]["possible_transition"] = [first, following]
                         break
             agreed = results[0][0] is not None and results[0][0] == results[1][0]
+            if roi.kind == "digit" and not (agreed and min(score for _, score in results) >= cfg.min_confidence):
+                if samples:
+                    diagnostics[-1]["glyph_candidates"] = partial_glyph_candidates(color, samples)
+                exposure = getattr(self.wheel_engine, "recognize_exposure", None)
+                if diagnostics[-1].get("wheel_views") and callable(exposure):
+                    try:
+                        diagnostics[-1]["enhanced_wheel_views"] = exposure(color)
+                    except (OSError, NeuralOCRError):
+                        pass
             diagnostics[-1]["status"] = ("agreed" if min(r[1] for r in results) >= cfg.min_confidence else "low_confidence") if agreed else "ambiguous"
             if roi.kind == "analog":
                 diagnostics[-1]["status"] = "analog_verified" if agreed and min(r[1] for r in results) >= cfg.min_confidence else "analog_uncertain"

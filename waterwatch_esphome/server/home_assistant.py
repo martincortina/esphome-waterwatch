@@ -9,8 +9,9 @@ import uuid
 
 import httpx
 
-from server.models import timestamp, utcnow
+from server.models import micro_m3, timestamp, utcnow
 from server.ocr import decode
+from server.reading_resolution import Observation
 
 MAX_IMAGE_BYTES = 2 * 1024 * 1024
 CAMERA_ENTITY = re.compile(r"^camera\.[a-z0-9_]+$")
@@ -210,10 +211,10 @@ class CameraCollector:
                 raise CameraError("home_assistant_camera_not_selected")
             try:
                 attempts, seen = [], set()
-                # Retry uncertain OCR, never a validation/rate/baseline rejection.
-                # Each attempt has its own bounded flash and cleanup. No digit is
-                # filled from an earlier frame; the final result uses one photo.
-                max_attempts = 3 if cfg.source.flash else 1
+                # Each attempt has its own bounded flash and cleanup. A second
+                # frame can corroborate an interpretation, never supply a glyph.
+                observation = None
+                max_attempts = 3
                 for attempt in range(1, max_attempts + 1):
                     data = self._image(cfg)
                     captured_at = utcnow()
@@ -234,26 +235,35 @@ class CameraCollector:
                                 raise CameraError("configuration_changed_during_capture")
                             if not test_only and self.service.store.camera_frame(meter_id, cfg.source.camera_entity) == digest:
                                 raise CameraError("camera_repeated_frame")
-                            if cfg.source.flash:
-                                result = self.service.process(
-                                    meter_id, "capture-check", captured_at, data, test_only=True,
-                                    capture_metadata=metadata, include_images=include_images,
-                                    archive_upload=False,
-                                )
-                                attempts.append({
-                                    "image_sha256": digest, "raw_value": result["raw_value"],
-                                    "reason": result["reason"], "confidence": result["confidence"],
-                                })
-                                if attempt < max_attempts and result["reason"] in {
-                                    "ambiguous_digit", "unreadable", "low_confidence", "poor_image_quality",
-                                }:
-                                    continue
-                                metadata["attempts"] = attempts
-                            if result is None or not test_only:
+                            optical = self.service.analyze(data, cfg)
+                            result = self.service.process(
+                                meter_id, "capture-check", captured_at, data, test_only=True,
+                                capture_metadata=metadata, include_images=include_images, archive_upload=False,
+                                observation=observation, recognition=optical,
+                            )
+                            resolution = result["details"]["reading_resolution"]
+                            proposed = resolution.get("proposed_value")
+                            attempts.append({
+                                "image_sha256": digest, "raw_value": result["raw_value"],
+                                "resolved_value": result["resolved_value"], "proposed_value": proposed,
+                                "reason": result["reason"], "confidence": result["confidence"],
+                            })
+                            recheck = result["reason"] in {"reading_needs_confirmation", "large_step_needs_confirmation", "conflicting_captures"}
+                            if resolution["candidates"] or cfg.source.flash:
+                                recheck |= result["reason"] in {"ambiguous_digit", "unreadable", "low_confidence", "poor_image_quality"}
+                            if resolution["candidates"]:
+                                recheck |= result["reason"] in {"implausible_increase", "decrease_requires_manual_event"}
+                            if attempt < max_attempts and recheck:
+                                if proposed is not None:
+                                    observation = Observation(micro_m3(proposed), captured_at, digest)
+                                continue
+                            metadata["attempts"] = attempts
+                            if not test_only:
                                 result = self.service.process(
                                     meter_id, f"ha-{uuid.uuid4().hex}", captured_at, data,
                                     test_only=test_only, include_images=include_images,
                                     capture_metadata=metadata, archive_upload=False,
+                                    observation=observation, recognition=optical,
                                 )
                             break
                     except CameraError as exc:

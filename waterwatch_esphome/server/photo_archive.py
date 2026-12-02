@@ -214,6 +214,7 @@ class PhotoArchive:
             "attempt": attempt,
             "reason": result.get("reason"),
             "raw_value": result.get("raw_value"),
+            "resolved_value": result.get("resolved_value") or result.get("details", {}).get("reading_resolution", {}).get("selected_value"),
             "confidence": result.get("confidence"),
         }
         metadata = json.dumps(entry, ensure_ascii=False).encode("utf-8")

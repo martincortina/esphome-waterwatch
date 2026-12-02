@@ -24,6 +24,11 @@ const reasons = {
   baseline_required:"Baseline required", manual_baseline:"Verified manually", roi_not_configured:"Set digit regions",
   roi_outside_image:"A rotated digit box extends outside the image. Adjust its angle, size or position",
   ambiguous_digit:"Ambiguous digit", poor_image_quality:"Image needs adjustment", unreadable:"Unreadable",
+  reading_needs_confirmation:"Needs a second photo", large_step_needs_confirmation:"Large increase needs a second photo",
+  conflicting_captures:"Photos disagree", below_last_reading:"Below the last verified reading",
+  above_physical_flow_limit:"Exceeds the maximum flow", inconsistent_wheel_carry:"Inconsistent wheel transition",
+  inconsistent_with_previous_photo:"Inconsistent with the previous photo", multiple_plausible:"Several readings remain plausible",
+  hypothesis_limit:"Too many possible readings", insufficient_evidence:"Insufficient optical evidence",
   rolling_verified:"Rolling · verified", rolling_uncertain:"Wheel needs review",
   analog_verified:"Pointer · verified", analog_uncertain:"Pointer needs review", preview_only:"Preview only",
   reference_verified:"Shape · verified", analog_position_verified:"Position · verified",
@@ -251,7 +256,7 @@ function photoDescription(photo) {
   const type = {preview: "Preview", test: "OCR test", reading: "Reading"}[photo.source] || "Photo";
   return [
     type,
-    photo.raw_value ? `${photo.raw_value} m³` : null,
+    (photo.resolved_value || photo.raw_value) ? `${photo.resolved_value || photo.raw_value} m³` : null,
     photo.reason ? readable(photo.reason) : null,
     photo.attempt > 1 ? `Attempt ${photo.attempt}` : null,
   ].filter(Boolean).join(" · ");
@@ -874,6 +879,25 @@ function reviewDigit(index) { showView("setup");selectedDigit=index;renderDigitS
 function clearDiagnostics() { $("digitDiagnostics").open=false;for(const url of diagnosticUrls)URL.revokeObjectURL(url);diagnosticUrls=[];lastTest=null;$("exampleLabel").value="";$("exportTest").disabled=true;$("digitResults").replaceChildren();$("digitDiagnostics").hidden=true;$("resultCard").hidden=true;$("testResult").textContent="";$("processed").hidden=true;if($("processed").dataset.url){URL.revokeObjectURL($("processed").dataset.url);$("processed").dataset.url="";$("processed").removeAttribute("src");} }
 function imageBlob(payload) { const bytes=Uint8Array.from(atob(payload.base64),c=>c.charCodeAt(0));return new Blob([bytes],{type:payload.mime}); }
 function diagnosticImage(payload,alt) { const img=document.createElement("img");img.alt=alt;const url=URL.createObjectURL(imageBlob(payload));diagnosticUrls.push(url);img.src=url;return img; }
+function renderReadingResolution(resolution) {
+  const section=$("readingResolution");section.replaceChildren();section.hidden=!resolution;
+  if(!resolution)return;
+  const line=(parent,text)=>{const entry=document.createElement("p");entry.textContent=text;parent.append(entry);};
+  if(resolution.raw_value)line(section,`Raw OCR ${resolution.raw_value} m³`);
+  if(resolution.selected_value && resolution.selected_value!==resolution.raw_value)line(section,`Verified reading ${resolution.selected_value} m³`);
+  if(!resolution.selected_value && resolution.proposed_value)line(section,`Proposed reading ${resolution.proposed_value} m³ · ${readable(resolution.reason)}`);
+  const window=resolution.window;
+  if(window)line(section,`Verified baseline ${window.previous} m³ · Maximum at capture time ${window.maximum} m³`);
+  if(resolution.usual_flow_lph!==null && resolution.usual_flow_lph!==undefined)line(section,`Typical recorded flow ${resolution.usual_flow_lph} L/h`);
+  for(const digit of resolution.resolved_digits||[])line(section,`Digit ${digit.index+1} → ${digit.digit} · ${(digit.score*100).toFixed(1)}%${digit.constraints.length?` · ${digit.constraints.map(readable).join(" · ")}`:""}`);
+  if(resolution.hypotheses?.length){
+    const details=document.createElement("details"),label=document.createElement("summary");
+    label.textContent=`Value hypotheses · ${resolution.viable_count||0} plausible`;details.append(label);
+    for(const item of resolution.hypotheses)line(details,`${item.value} m³ · ${(item.score*100).toFixed(1)}% · ${item.reason?readable(item.reason):item.supported?"Corroborated optical evidence":"Weak optical evidence"}`);
+    for(const [reason,count] of Object.entries(resolution.eliminated||{}))line(details,`${count} eliminated · ${readable(reason)}`);
+    section.append(details);
+  }
+}
 async function renderResult(result, testOnly) {
   clearDiagnostics();
   if(testOnly)showView("capture");
@@ -881,14 +905,19 @@ async function renderResult(result, testOnly) {
   const accepted = testOnly ? result.would_accept : result.accepted;
   $("resultCard").hidden=false; $("resultCard").classList.toggle("rejected", !accepted);
   $("resultMode").textContent=testOnly?"OCR TEST · NOT RECORDED":"RECORDED CAPTURE";
-  $("resultValue").textContent=result.raw_value ? `${result.raw_value} m³` : result.reason==="preview_only"?"Dial preview":"Unreadable";
+  const resolution=result.details?.reading_resolution;
+  const display=resolution?.selected_value || result.raw_value;
+  $("resultValue").textContent=display ? `${display} m³` : result.reason==="preview_only"?"Dial preview":"Unreadable";
   $("resultReason").textContent=testOnly && accepted?"Would be accepted":readable(result.reason); $("resultReason").className=`result-reason ${accepted?"good":"bad"}`;
   const digits=result.details?.digits || [],used=digits.filter(d=>d.used_for_reading!==false),agreed=used.filter(d=>d.recognitions?.[0]?.[0]!==null && d.recognitions?.[0]?.[0]===d.recognitions?.[1]?.[0] && d.recognitions?.length===2);
   const minimum=agreed.length?Math.min(...agreed.map(d=>Math.min(...d.recognitions.map(r=>r[1])))):null;
-  $("resultConfidence").textContent=digits.length?`${used.filter(d=>verifiedStatuses.has(d.status)).length}/${used.length} verified${minimum===null?"":` · Lowest score ${(minimum*100).toFixed(1)}%`}${result.details?.ignored_decimal_digits?` · ${result.details.resolution_litres} L`:""}`:`${((result.confidence||0)*100).toFixed(1)}% confidence${testOnly?" · History unchanged":""}`;
+  const resolvedDigits=new Map((accepted?resolution?.resolved_digits||[]:[]).map(d=>[d.index,d.digit]));
+  const verified=used.filter(d=>verifiedStatuses.has(d.status)||resolvedDigits.has(d.digit)).length;
+  const lowest=accepted?result.confidence:minimum;
+  $("resultConfidence").textContent=digits.length?`${verified}/${used.length} verified${lowest===null?"":` · Lowest score ${(lowest*100).toFixed(1)}%`}${result.details?.ignored_decimal_digits?` · ${result.details.resolution_litres} L`:""}`:`${((result.confidence||0)*100).toFixed(1)}% confidence${testOnly?" · History unchanged":""}`;
   const attempts=result.details?.capture?.attempts;
   if(attempts?.length>1)$("resultConfidence").textContent+=` · ${attempts.length} photos (${attempts.length-1} retries)`;
-  const problem=used.find(d=>!verifiedStatuses.has(d.status));
+  const problem=used.find(d=>!verifiedStatuses.has(d.status) && !resolvedDigits.has(d.digit));
   $("reviewDigit").hidden=!problem;
   if(problem){$("reviewDigit").textContent=`Review digit ${problem.digit+1}`;$("reviewDigit").onclick=()=>reviewDigit(problem.digit);}
   const rolling=used.find(d=>d.wheel_policy && !d.reference_policy);
@@ -897,7 +926,10 @@ async function renderResult(result, testOnly) {
   if(result.reason==="preview_only")$("resultAdvice").textContent="The dial is for inspection only. Confirm its scale in Setup before including it in the total.";
   if(problem?.kind==="analog")$("resultAdvice").textContent="Check the dial centre, zero tick and pointer colour in Setup. Competing pointers or a position near a numbered tick stay uncertain.";
   if(problem?.wheel_policy==="calibration_required")$("resultAdvice").textContent=`Digit ${problem.digit+1} needs a verified example for this position. Open Setup, select the wheel, then use Teach a difficult wheel with its physically verified completed digit.`;
-  $("digitSummary").textContent=`${used.filter(d=>verifiedStatuses.has(d.status)).length}/${used.length} reading regions verified${digits.some(d=>d.included_in_total===false)?" · preview dial separate":""}`;
+  if(resolvedDigits.size)$("resultAdvice").textContent="The marked digits were resolved from optical evidence and confirmed on a separate photo.";
+  if(resolution?.status==="multiple_plausible")$("resultAdvice").textContent="Several optically supported readings still fit. Review the hypotheses below.";
+  $("digitSummary").textContent=`${verified}/${used.length} reading regions verified${digits.some(d=>d.included_in_total===false)?" · preview dial separate":""}`;
+  renderReadingResolution(resolution);
   const {images,...summary}=result;$("testResult").textContent=JSON.stringify(summary,null,2);
   $("viewTestPhoto").hidden=!images?.original;
   const alignment=result.details?.alignment;
@@ -908,13 +940,15 @@ async function renderResult(result, testOnly) {
     const title=document.createElement("strong");title.textContent=`${digit.kind==="analog"?"Dial":"Digit"} ${digit.digit+1} · ${digit.included_in_total===false?`${readable(digit.status||"quality check")} · Preview`:digit.used_for_reading===false?"Excluded at chosen precision":readable(digit.status||"quality check")}`;card.append(title);
     if(digit.possible_transition && digit.wheel_policy!=="transition_verified" && !digit.reference_policy){const note=document.createElement("p");note.textContent=`Possible wheel transition ${digit.possible_transition.join(" → ")}. No digit inferred.`;card.append(note);}
     if(images?.digits?.[digit.digit])card.append(diagnosticImage(images.digits[digit.digit],`Actual crop for digit ${digit.digit+1}`));
-    const value=document.createElement("span");value.className="digit-value";value.textContent=digit.recognitions?.[0]?.[0] && digit.recognitions[0][0]===digit.recognitions?.[1]?.[0]?digit.recognitions[0][0]:"?";
+    const value=document.createElement("span");value.className="digit-value";value.textContent=resolvedDigits.get(digit.digit) ?? (digit.recognitions?.[0]?.[0] && digit.recognitions[0][0]===digit.recognitions?.[1]?.[0]?digit.recognitions[0][0]:"?");
     if(digit.pointer_position_verified && digit.analog_views?.length){const phases=digit.analog_views.map(v=>Number(v.phase)*Math.PI/5);const position=(Math.atan2(phases.reduce((s,a)=>s+Math.sin(a),0),phases.reduce((s,a)=>s+Math.cos(a),0))*5/Math.PI+10)%10;value.textContent=`≈${(Math.round(position*10)/10%10).toFixed(1)}`;}card.append(value);
     if(digit.wheel_views?.length && !digit.reference_policy){const phase=document.createElement("p");phase.className="wheel-phase";phase.textContent=`${["transition_verified","centered_digit_verified"].includes(digit.wheel_policy)?"Wheel position":"Unverified model estimate"} ${digit.wheel_views.map(v=>Number(v.phase).toFixed(1)).join(" / ")}${digit.wheel_policy==="transition_verified"?" · completed digit used":""}`;card.append(phase);}
     if(digit.analog_views?.length){const phase=document.createElement("p");phase.className="wheel-phase";phase.textContent=`Pointer position ${digit.analog_views.map(v=>Number(v.phase).toFixed(2)).join(" / ")} on 0–9 scale`;card.append(phase);}
     if(digit.analog_policy==="near_digit_boundary" || digit.analog_digit_boundary){const note=document.createElement("p");note.textContent=(digit.analog_views||[]).some(v=>v.uncertainty>.3)?"Calibration gives an approximate position. No completed digit inferred.":"Near a numbered tick; position is approximate. No completed digit inferred.";card.append(note);}
     const scores=document.createElement("details"),label=document.createElement("summary");label.textContent="Scores & image quality";scores.append(label);
     for(const [index,recognition] of (digit.recognitions||[]).entries()){const line=document.createElement("p");line.textContent=`${digit.recognition_sources?.[index]||`Pass ${index+1}`}: ${recognition[0]??"?"} · ${(recognition[1]*100).toFixed(1)}%`;scores.append(line);}
+    if(resolvedDigits.has(digit.digit)){const line=document.createElement("p");line.textContent=`Confirmed digit ${resolvedDigits.get(digit.digit)}`;scores.append(line);}
+    for(const candidate of resolution?.candidates?.[digit.digit]||[]){const line=document.createElement("p");line.textContent=`Candidate ${candidate.digit} · ${(candidate.score*100).toFixed(1)}% · ${Object.keys(candidate.sources).map(readable).join(", ")}`;scores.append(line);}
     if(digit.reference_policy || digit.pointer_position_verified){const note=document.createElement("p");note.textContent=`Compared with a labelled private photo.${digit.pointer_position_verified?` Position uncertainty ±${Math.max(...digit.analog_views.map(v=>v.uncertainty)).toFixed(2)} on 0–9 scale.`:" Scores measure shape similarity."}`;scores.append(note);}
     if(digit.recognition_policy==="assisted_consensus" && !digit.wheel_views){const note=document.createElement("p");note.textContent="Supported by two normalized Latin-model views";scores.append(note);}
     const quality=document.createElement("p");quality.textContent=`Brightness ${Math.round(digit.brightness)} · Highlights ${Math.round((digit.highlight_fraction||0)*100)}%`;scores.append(quality);

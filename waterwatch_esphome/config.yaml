@@ -1,5 +1,5 @@
 name: WaterWatch ESPHome OCR
-version: "0.14.4"
+version: "0.15.0"
 slug: waterwatch_esphome
 description: Local optical water meter OCR using an ESPHome camera
 arch:
@@ -28,4 +28,3 @@ options:
 schema:
   publish_to_mqtt: bool
   image_retention_days: int(1,365)
-url: https://github.com/martincortina/esphome-waterwatch

@@ -11,12 +11,20 @@ from datetime import datetime
 import cv2
 
 from server.alignment import AlignmentError, register
-from server.models import ManualReading, MeterConfig, VisualReference, m3, micro_m3, timestamp, utcnow
+from server.models import (
+    ManualReading,
+    MeterConfig,
+    VisualReference,
+    m3,
+    micro_m3,
+    timestamp,
+    utcnow,
+)
 from server.ocr import Pipeline, align, crop_digit, decode
 from server.photo_archive import PhotoArchive
+from server.reading_resolution import Observation, resolve_reading
 from server.reference_ocr import ReferenceSample
 from server.storage import Store
-from server.validation import validate
 
 log = logging.getLogger(__name__)
 
@@ -241,11 +249,33 @@ class Service:
             db, f"{self.settings.topic_prefix}/{meter_id}/state", self.state(meter_id)
         )
 
+    def analyze(self, data, cfg):
+        started = time.perf_counter()
+        result = self.pipeline.run(data, cfg)
+        result.details["inference_ms"] = round((time.perf_counter() - started) * 1000, 2)
+        return result
+
+    def previous_upload_observation(self, meter_id):
+        row = self.store.one(
+            "SELECT captured_at, reason, details FROM readings WHERE meter_id=? ORDER BY seq DESC LIMIT 1",
+            (meter_id,),
+        )
+        if not row or row["reason"] not in {"reading_needs_confirmation", "large_step_needs_confirmation", "conflicting_captures"}:
+            return None
+        details = json.loads(row["details"])
+        resolution = details.get("reading_resolution", {})
+        if details.get("capture") or not resolution.get("image_sha256") or not resolution.get("proposed_value"):
+            return None
+        return Observation(micro_m3(resolution["proposed_value"]), datetime.fromisoformat(row["captured_at"]),
+                           resolution["image_sha256"])
+
     def process(
         self, meter_id, event_id, captured_at, data, rssi=None, test_only=False,
         capture_metadata=None,
         include_images=False,
         archive_upload=True,
+        observation=None,
+        recognition=None,
     ):
         captured_at = timestamp(captured_at)
         fingerprint = hashlib.sha256(data + captured_at.encode()).hexdigest()
@@ -269,29 +299,34 @@ class Service:
                             "Event ID was already used with different image or timestamp"
                         )
                     return {**public_reading(prior), "duplicate": True}
-            started = time.perf_counter()
-            result = self.pipeline.run(data, cfg)
-            elapsed = (time.perf_counter() - started) * 1000
-            result.details["inference_ms"] = round(elapsed, 2)
+            result = recognition if recognition is not None else self.analyze(data, cfg)
+            elapsed = result.details["inference_ms"]
             if capture_metadata:
                 result.details["capture"] = capture_metadata
+            elif observation is None:
+                observation = self.previous_upload_observation(meter_id)
             capture_time = datetime.fromisoformat(captured_at)
-            value, reason, rate = validate(
-                result,
-                cfg,
-                capture_time,
-                utcnow(),
-                self.store.last_good(meter_id),
+            history = self.store.all(
+                "SELECT rate_lph, source FROM readings WHERE meter_id=? AND accepted=1 ORDER BY seq DESC LIMIT 20",
+                (meter_id,),
             )
+            selected, value, reason, rate, resolution = resolve_reading(
+                result, cfg, capture_time, utcnow(), self.store.last_good(meter_id), history,
+                observation, hashlib.sha256(data).hexdigest(),
+            )
+            result.details["reading_resolution"] = resolution
+            confidence = selected.confidence if value is not None else result.confidence
             if archive_upload:
                 self.photo_archive.save(
                     meter_id, capture_time, data, source="test" if test_only else "reading",
-                    result={"raw_value": result.raw_value, "confidence": result.confidence, "reason": reason},
+                    result={"raw_value": result.raw_value, "resolved_value": resolution["selected_value"],
+                            "confidence": confidence, "reason": reason},
                 )
             if test_only:
                 return {
                     "raw_value": result.raw_value,
-                    "confidence": result.confidence,
+                    "resolved_value": resolution["selected_value"],
+                    "confidence": confidence,
                     "reason": reason,
                     "would_accept": value is not None,
                     "details": result.details,
@@ -320,7 +355,7 @@ class Service:
                         now,
                         result.raw_value,
                         value,
-                        result.confidence,
+                        confidence,
                         int(value is not None),
                         reason,
                         "Docker",

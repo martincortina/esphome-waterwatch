@@ -174,6 +174,25 @@ def unit_profile(values):
     return centered / max(np.linalg.norm(centered), 1e-9)
 
 
+def partial_glyph_candidates(patch, samples):
+    """Use central glyph detail when the top or bottom catches the flash."""
+    def profile(image):
+        gray = cv2.GaussianBlur(glyph_contrast(image), (3, 3), .65)[16:64, 7:42]
+        gradients = np.dstack([cv2.Sobel(gray, cv2.CV_32F, x, y) for x, y in ((1, 0), (0, 1))])
+        return unit_profile(gray), unit_profile(gradients)
+
+    observed = profile(patch)
+    matches = {}
+    for sample in samples:
+        votes = [float(np.dot(a, b)) for a, b in zip(observed, profile(sample.image), strict=True)]
+        if min(votes) >= .65:
+            digit = str(int(sample.value))
+            matches.setdefault(digit, {})[sample.image.tobytes()] = sum(votes) / len(votes)
+    best = {digit: sorted(scores.values(), reverse=True) for digit, scores in matches.items()}
+    return {digit: scores[1] for digit, scores in best.items() if len(scores) >= 2 and scores[1] >= .75
+            and scores[1] - max((other[0] for rival, other in best.items() if rival != digit), default=0.) >= .1}
+
+
 def wheel_glare_profile(patch):
     gray = cv2.resize(patch.min(axis=2), (48, 80), interpolation=cv2.INTER_AREA)
     gray = cv2.GaussianBlur(gray, (3, 3), .7)
