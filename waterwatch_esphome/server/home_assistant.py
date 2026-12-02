@@ -215,7 +215,7 @@ class CameraCollector:
                 # frame can corroborate an interpretation, never supply a glyph.
                 observation = None
                 max_attempts = 3
-                for attempt in range(1, max_attempts + 1):
+                for attempt in range(1, max_attempts + 2):
                     data = self._image(cfg)
                     captured_at = utcnow()
                     digest = hashlib.sha256(data).hexdigest()
@@ -248,12 +248,14 @@ class CameraCollector:
                                 "resolved_value": result["resolved_value"], "proposed_value": proposed,
                                 "reason": result["reason"], "confidence": result["confidence"],
                             })
-                            recheck = result["reason"] in {"reading_needs_confirmation", "large_step_needs_confirmation", "conflicting_captures"}
+                            needs_confirmation = result["reason"] in {"reading_needs_confirmation", "large_step_needs_confirmation"}
+                            recheck = needs_confirmation or result["reason"] == "conflicting_captures"
                             if resolution["candidates"] or cfg.source.flash:
                                 recheck |= result["reason"] in {"ambiguous_digit", "unreadable", "low_confidence", "poor_image_quality"}
                             if resolution["candidates"]:
                                 recheck |= result["reason"] in {"implausible_increase", "decrease_requires_manual_event"}
-                            if attempt < max_attempts and recheck:
+                            late_proposal = attempt == max_attempts and needs_confirmation and observation is None
+                            if recheck and (attempt < max_attempts or late_proposal):
                                 if proposed is not None:
                                     observation = Observation(micro_m3(proposed), captured_at, digest)
                                 continue

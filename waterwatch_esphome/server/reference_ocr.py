@@ -176,18 +176,22 @@ def unit_profile(values):
 
 def partial_glyph_candidates(patch, samples):
     """Use central glyph detail when the top or bottom catches the flash."""
-    def profile(image):
-        gray = cv2.GaussianBlur(glyph_contrast(image), (3, 3), .65)[16:64, 7:42]
+    def profile(gray):
         gradients = np.dstack([cv2.Sobel(gray, cv2.CV_32F, x, y) for x, y in ((1, 0), (0, 1))])
         return unit_profile(gray), unit_profile(gradients)
 
-    observed = profile(patch)
+    gray = cv2.GaussianBlur(glyph_contrast(patch), (3, 3), .65)
+    # Allow for a small difference in crop location. Both comparisons use the
+    # same translation, so the two scores describe one aligned glyph.
+    observed = [profile(gray[16+dy:64+dy, 7+dx:42+dx]) for dy in range(-2, 3) for dx in range(-1, 2)]
     matches = {}
     for sample in samples:
-        votes = [float(np.dot(a, b)) for a, b in zip(observed, profile(sample.image), strict=True)]
-        if min(votes) >= .65:
+        target = profile(cv2.GaussianBlur(glyph_contrast(sample.image), (3, 3), .65)[16:64, 7:42])
+        aligned_scores = [tuple(float(np.dot(a, b)) for a, b in zip(candidate, target, strict=True)) for candidate in observed]
+        supported = [sum(votes) / len(votes) for votes in aligned_scores if min(votes) >= .65]
+        if supported:
             digit = str(int(sample.value))
-            matches.setdefault(digit, {})[sample.image.tobytes()] = sum(votes) / len(votes)
+            matches.setdefault(digit, {})[sample.image.tobytes()] = max(supported)
     best = {digit: sorted(scores.values(), reverse=True) for digit, scores in matches.items()}
     return {digit: scores[1] for digit, scores in best.items() if len(scores) >= 2 and scores[1] >= .75
             and scores[1] - max((other[0] for rival, other in best.items() if rival != digit), default=0.) >= .1}

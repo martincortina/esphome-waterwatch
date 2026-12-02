@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.15.1
+
+- Use calibrated pointer-tip views to distinguish dial sectors in dark or reflective images.
+- Separate weak text detections of incoming wheel digits from the completed digit when the phase and next dial agree.
+- Confirm late eligible readings with one additional photo.
+
 ## 0.15.0
 
 - Resolve optically supported readings with the last verified value, mechanical carries and maximum flow.

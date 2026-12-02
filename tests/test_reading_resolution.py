@@ -132,6 +132,60 @@ def test_phase_model_needs_independent_corroboration_from_the_next_dial():
     assert value is None and reason == "ambiguous_digit" and audit["viable_count"] == 1
 
 
+@pytest.mark.parametrize("completed,incoming", [(0, "1"), (9, "0")])
+def test_weak_incoming_digit_is_eliminated_before_carry_but_not_near_rollover(completed, incoming):
+    wheel = (7, {"wheel_views": [{"phase": completed+.6, "completed_digit": str(completed), "score": .71}]*2,
+                 "enhanced_wheel_views": [{"phase": completed+.6, "completed_digit": str(completed), "score": .93}]*2})
+    alternatives = {7: (views((incoming, .66)), [])}
+    candidate = reading("00420.87?7", alternatives, wheel=wheel, dial=(8, {}))
+    _, value, reason, _, audit = run(candidate, previous="00420.8700")
+    assert value is None and reason == "reading_needs_confirmation"
+    assert audit["proposed_value"] == f"00420.87{completed}7"
+    assert audit["eliminated"] == {"visible_incoming_digit": 1}
+    # A model really corroborating the second character leaves both readings open.
+    strong = reading("00420.87?7", {7:(views((incoming, .85)), views((incoming, .86)))}, wheel=wheel, dial=(8, {}))
+    assert run(strong, previous="00420.8700")[4]["viable_count"] == 2
+    near_carry = reading("00420.87?8", alternatives, wheel=wheel, dial=(8, {}))
+    assert run(near_carry, previous="00420.8700")[4]["viable_count"] == 2
+
+
+def test_pointer_tip_can_narrow_a_sector_but_preserves_a_tick_conflict():
+    calibrated = [{"phase": 3.9,"score": .94,"uncertainty": .13}, {"phase": 3.93,"score": .95,"uncertainty": .13}]
+    tip = [{"phase":phase,"score": .65,"radial_support": .91} for phase in (3.8,3.83,3.81,3.82)]
+    tip[3]["score"] = .52
+    candidate = reading("00420.875?", {}, dial=(8,{"analog_views":calibrated,"pointer_tip_views":tip}))
+    _, _, reason, _, audit = run(candidate)
+    assert reason == "reading_needs_confirmation"
+    assert audit["proposed_value"] == "00420.8753"
+    assert audit["eliminated"] == {"outside_pointer_tip_sector": 1}
+    tip[2]["phase"] = 3.98
+    _, _, reason, _, audit = run(candidate)
+    assert reason == "ambiguous_digit" and audit["viable_count"] == 2
+
+
+def test_dark_pointer_tip_needs_radial_support_and_calibration_on_the_same_side():
+    calibrated = [{"phase": 3.9,"score": .94,"uncertainty": .13}, {"phase": 3.93,"score": .95,"uncertainty": .13}]
+    tip = [{"phase":phase,"score": .53,"radial_support": .94} for phase in (3.83,3.8,3.82,3.81)]
+    candidate = reading("00420.875?", {}, dial=(8,{"analog_views":calibrated,"pointer_tip_views":tip}))
+    assert run(candidate)[4]["proposed_value"] == "00420.8753"
+    calibrated[1]["phase"] = 4.01
+    assert run(candidate)[4]["viable_count"] == 2
+    calibrated[1]["phase"] = 3.93
+    tip[0]["radial_support"] = tip[1]["radial_support"] = .82
+    assert run(candidate)[4]["viable_count"] == 2
+
+
+def test_better_agreeing_exposure_and_glyph_are_not_penalized_by_a_weaker_view():
+    base = {"phase": 3.1, "completed_digit": "3", "score": .78, "center_score": .76}
+    wheel = {"wheel_views": [base]*2, "enhanced_wheel_views": [{**base,"center_score": .89}]*2}
+    candidate = reading("00420.87?7", {7:(views(("3", .92)), [])}, wheel=(7,wheel))
+    _, _, reason, _, audit = run(candidate, previous="00420.8700")
+    assert reason == "reading_needs_confirmation" and audit["candidates"]["7"][0]["score"] == .89
+    candidate = reading("00420.87?7", {}, wheel=(7,{"wheel_views":[base]*2,"glyph_candidates":{"3":.84}}))
+    _, _, reason, _, audit = run(candidate, previous="00420.8700")
+    assert reason == "reading_needs_confirmation" and audit["candidates"]["7"][0]["score"] == .84
+
+
 @pytest.mark.parametrize("test_only", [True, False])
 def test_camera_resolves_with_same_logic_and_preserves_raw_ocr(client, image, test_only, monkeypatch):
     cfg = client.service.store.config("house")
@@ -171,3 +225,31 @@ def test_upload_confirmation_rejects_repeated_image(client, image):
     assert first["reason"] == "reading_needs_confirmation" and not first["accepted"]
     assert duplicate["reason"] == "conflicting_captures" and not duplicate["accepted"]
     assert confirmed["accepted"] and confirmed["value_m3"] == "123.457000"
+
+
+def test_first_proposal_on_last_retry_gets_one_confirmation_photo(client, image, monkeypatch):
+    cfg = client.service.store.config("house")
+    cfg.source = ImageSource(kind="home_assistant", camera_entity="camera.meter")
+    client.service.save_config(cfg)
+
+    class Camera:
+        count = 0
+
+        def snapshot(self, entity):
+            self.count += 1
+            return image + bytes([self.count])
+
+    camera = Camera()
+    start = utcnow() - timedelta(seconds=5)
+    monkeypatch.setattr("server.home_assistant.utcnow", lambda: start + timedelta(seconds=camera.count))
+    collector = CameraCollector(client.service,camera)
+
+    def recognize(_data, _cfg):
+        alternatives = {3:(views(("4", .94)), views(("4", .95)))} if camera.count >= 3 else {}
+        return reading("123.?57",alternatives)
+
+    client.pipeline.run = recognize
+    result = collector.capture("house")
+    assert camera.count == 4 and result["would_accept"]
+    assert result["resolved_value"] == "123.457"
+    assert len(client.service.store.all("SELECT * FROM readings")) == 1

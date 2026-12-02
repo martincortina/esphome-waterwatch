@@ -520,7 +520,9 @@ result; the selected reference retains its original scores and uncertainty.
 A camera check may take up to three separate photos when optical evidence is
 uncertain, a proposed reading needs confirmation, or a confident reading
 violates the physical history bounds. Each flash has its own timeout and
-cleanup. The final digits all need optical evidence in the selected image.
+cleanup. If the third photo provides the first eligible proposal, one more
+photo can confirm it. The final digits all need optical evidence in the
+selected image.
 Frozen frames and configuration changes stop the capture. Missing baselines
 and invalid timestamps also stop the capture.
 
@@ -531,8 +533,8 @@ untouched.
 
 Intermediate OCR checks do not write readings or MQTT. A recorded cycle writes
 at most one final result; a test cycle writes none. Capture details list attempt
-image hashes, raw results, reasons and scores; the UI shows retry counts. If all
-three photos remain uncertain, the result stays rejected. When testing stability,
+image hashes, raw results, reasons and scores; the UI shows retry counts. If the
+available photos remain uncertain, the result stays rejected. When testing stability,
 report successful capture cycles separately from total OCR photos and retries;
 100 successful cycles do not mean every individual photo was readable.
 

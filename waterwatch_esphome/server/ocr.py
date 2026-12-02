@@ -10,7 +10,7 @@ import numpy as np
 from PIL import Image
 
 from server.alignment import AlignmentError, register
-from server.analog_ocr import recognize_dial
+from server.analog_ocr import pointer_tip_evidence, recognize_dial
 from server.models import ROI, MeterConfig
 from server.neural_ocr import ASSIST_VIEWS, NeuralOCREngine, NeuralOCRError
 from server.reference_ocr import (
@@ -425,6 +425,8 @@ class Pipeline:
                         diagnostics[-1]["possible_transition"] = [first, following]
                         break
             agreed = results[0][0] is not None and results[0][0] == results[1][0]
+            if roi.kind == "analog" and not agreed and diagnostics[-1].get("pointer_position_verified"):
+                diagnostics[-1]["pointer_tip_views"] = pointer_tip_evidence(color, roi.dial)
             if roi.kind == "digit" and not (agreed and min(score for _, score in results) >= cfg.min_confidence):
                 if samples:
                     diagnostics[-1]["glyph_candidates"] = partial_glyph_candidates(color, samples)

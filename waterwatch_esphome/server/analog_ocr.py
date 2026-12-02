@@ -84,3 +84,14 @@ def recognize_dial(patch, cfg: DialConfig):
         return [(None, 0.0)]*2, evidence
     evidence["analog_policy"] = "two_band_measurement"
     return [(digit, view["score"]) for digit, view in zip(digits, views, strict=True)], evidence
+
+
+def pointer_tip_evidence(patch, cfg):
+    """Measure the outer tip in dark red using two colour representations."""
+    if cfg.pointer_color != "red" or min(patch.shape[:2]) < 32:
+        return []
+    lab = cv2.cvtColor(patch, cv2.COLOR_BGR2LAB)[:, :, 1].astype(np.float32)
+    red_minus_green = patch[:, :, 2].astype(np.float32) - patch[:, :, 1]
+    masks = [np.clip((lab - 127) / 12, 0, 1), np.clip(red_minus_green / 22, 0, 1)]
+    return [band_evidence(mask, cfg, inner, outer) for mask in masks
+            for inner, outer in ((.55, .88), (.65, .94))]

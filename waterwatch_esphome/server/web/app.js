@@ -28,6 +28,8 @@ const reasons = {
   conflicting_captures:"Photos disagree", below_last_reading:"Below the last verified reading",
   above_physical_flow_limit:"Exceeds the maximum flow", inconsistent_wheel_carry:"Inconsistent wheel transition",
   inconsistent_with_previous_photo:"Inconsistent with the previous photo", multiple_plausible:"Several readings remain plausible",
+  visible_incoming_digit:"Next wheel digit visible before the carry",
+  outside_pointer_tip_sector:"Outside the measured pointer tip sector",
   hypothesis_limit:"Too many possible readings", insufficient_evidence:"Insufficient optical evidence",
   rolling_verified:"Rolling · verified", rolling_uncertain:"Wheel needs review",
   analog_verified:"Pointer · verified", analog_uncertain:"Pointer needs review", preview_only:"Preview only",

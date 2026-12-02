@@ -11,6 +11,7 @@ from server.models import m3, micro_m3
 from server.validation import max_increase_micro, timestamp_problem, validate
 
 MIN_OPTICAL_SUPPORT = .5
+INCOMING_DIGIT_SCORE_MARGIN = .15
 MAX_HYPOTHESES = 512
 MAX_DISPLAYED_HYPOTHESES = 16
 CONFIRMATION_SECONDS = 120
@@ -22,6 +23,7 @@ class DigitCandidate:
     score: float
     sources: dict
     corroborated: bool = False
+    exclusion: str | None = None
 
 
 @dataclass(frozen=True)
@@ -66,6 +68,32 @@ def dial_candidates(views):
     return {digit: min(v["score"] for v in views) for digit in sectors[0] & sectors[1]}
 
 
+def dial_tip_sector(tip, calibrated):
+    # The tip can sharpen a *calibrated* estimate when colour changes broaden
+    # its interval. Keep a margin from the tick and retain any conflict.
+    if len(tip) != 4 or len(calibrated) != 2 or any(v.get("uncertainty", 1) > .2 for v in calibrated):
+        return None
+    # Three usable views still cover both colour representations and bands.
+    # A weaker peak can contribute only with strong radial paint support.
+    tip = [v for v in tip if v["score"] >= .58 and v["radial_support"] >= .78
+           or v["score"] >= .5 and v["radial_support"] >= .85]
+    if len(tip) < 3:
+        return None
+    anchor = calibrated[0]["phase"]
+    nearby = [anchor + (v["phase"] - anchor + 5) % 10 - 5 for v in tip]
+    center = median(nearby)
+    if max(abs(phase - center) for phase in nearby) > .06:
+        return None
+    if any(abs((center - reference["phase"] + 5) % 10 - 5) > .22 for reference in calibrated):
+        return None
+    sector = floor(center) % 10
+    if any(floor(center + margin) % 10 != sector for margin in (-.12, .12)):
+        return None
+    if any(floor(reference["phase"]) % 10 != sector for reference in calibrated):
+        return None
+    return str(sector)
+
+
 def mechanical_transition(detail):
     """A visible split at a sector boundary may be checked against the next wheel."""
     views = detail.get("wheel_views", [])
@@ -90,6 +118,16 @@ def sector_candidates(views):
     return {}
 
 
+def centered_candidate(views):
+    if not close_phases(views, .2):
+        return None
+    digits = [floor(view["phase"] + .5) % 10 for view in views]
+    if digits[0] != digits[1] or any(abs((view["phase"] - digit + 5) % 10 - 5) > .2 + 1e-9
+                                    for view, digit in zip(views, digits, strict=True)):
+        return None
+    return str(digits[0]), min(view["center_score"] for view in views)
+
+
 def digit_candidates(detail, threshold):
     if detail.get("status") == "poor_image_quality":
         return []
@@ -103,8 +141,12 @@ def digit_candidates(detail, threshold):
             scores[digit][source] = score
 
     if detail["kind"] == "analog":
-        add("pointer_bands", dial_candidates(detail.get("analog_views", [])))
-        return [DigitCandidate(d, evidence["pointer_bands"], evidence, True) for d, evidence in sorted(scores.items())]
+        calibrated = detail.get("analog_views", [])
+        add("pointer_bands", dial_candidates(calibrated))
+        tip = dial_tip_sector(detail.get("pointer_tip_views", []), calibrated)
+        return [DigitCandidate(d, evidence["pointer_bands"], evidence, True,
+                               "outside_pointer_tip_sector" if tip in scores and d != tip else None)
+                for d, evidence in sorted(scores.items())]
 
     primary = detail.get("primary_recognitions", [])
     assisted = detail.get("assist_recognitions", [])
@@ -113,19 +155,20 @@ def digit_candidates(detail, threshold):
     add("text_views", distinct_digits(detail.get("text_recognitions", detail.get("recognitions", []))))
     add("glyph_shape", detail.get("glyph_candidates", {}))
     views = detail.get("wheel_views", [])
-    if close_phases(views, .2):
-        phase_digits = [str(floor(v["phase"] + .5) % 10) for v in views]
-        centered = all(abs((v["phase"] - int(digit) + 5) % 10 - 5) <= .2 + 1e-9
-                       for v, digit in zip(views, phase_digits, strict=True))
-        if centered and phase_digits[0] == phase_digits[1]:
-            score = min(v["center_score"] for v in views)
-            if score >= MIN_OPTICAL_SUPPORT:
-                add("wheel_center", {phase_digits[0]: score})
-        else:
-            raw_sectors = sector_candidates(views)
-            add("wheel_sector", raw_sectors)
-            enhanced = sector_candidates(detail.get("enhanced_wheel_views", []))
-            add("wheel_exposure", {digit: score for digit, score in enhanced.items() if digit in raw_sectors})
+    lifted_views = detail.get("enhanced_wheel_views", [])
+    centered = centered_candidate(views)
+    if centered:
+        digit, score = centered
+        lifted = centered_candidate(lifted_views)
+        if lifted and lifted[0] == digit:
+            score = max(score, lifted[1])
+        if score >= MIN_OPTICAL_SUPPORT:
+            add("wheel_center", {digit: score})
+    else:
+        raw_sectors = sector_candidates(views)
+        add("wheel_sector", raw_sectors)
+        enhanced = sector_candidates(lifted_views)
+        add("wheel_exposure", {digit: score for digit, score in enhanced.items() if digit in raw_sectors})
 
     candidates = []
     for digit, evidence in scores.items():
@@ -135,6 +178,9 @@ def digit_candidates(detail, threshold):
                        if (source != "text_views" or not (primary or assisted)) and source != "wheel_exposure"]
         corroborated = len(independent) >= 2 or evidence.get("glyph_shape", 0.) >= threshold
         score = sorted(independent, reverse=True)[1] if len(independent) >= 2 else max(evidence.values())
+        # A labelled shape is already supported by distinct photographs. A
+        # weaker agreeing model view must not lower that independent score.
+        score = max(score, evidence.get("glyph_shape", 0.))
         candidates.append(DigitCandidate(digit, score, evidence, corroborated))
     return sorted(candidates, key=lambda candidate: (-candidate.score, candidate.digit))
 
@@ -157,6 +203,19 @@ def corroborate_with_dial(choices, details, threshold):
                 candidate.corroborated = True
                 candidate.sources["neighbor_dial"] = pointer.score
                 candidate.score = max(candidate.score, min(score, pointer.score))
+                # The digit entering the window can be mistaken for the completed
+                # digit by character OCR. Discard only that weak text-only rival,
+                # away from rollover and when both phase exposures agree.
+                raw_views = wheel.get("wheel_views", [])
+                if (int(pointer.digit) in range(2, 8) and len(raw_views) == len(views) == 2
+                        and all(abs(raw["phase"] - lifted["phase"]) <= .2 + 1e-9
+                                for raw, lifted in zip(raw_views, views, strict=True))):
+                    incoming = str((int(candidate.digit) + 1) % 10)
+                    for rival in choices[index]:
+                        if (rival.digit == incoming and not rival.corroborated and rival.score < threshold
+                                and rival.sources.keys() <= {"primary_model", "secondary_model", "text_views"}
+                                and candidate.score - rival.score >= INCOMING_DIGIT_SCORE_MARGIN):
+                            rival.exclusion = "visible_incoming_digit"
 
 
 def respects_carry(digits, details):
@@ -240,7 +299,7 @@ def resolve_reading(result, cfg, captured_at, now, previous, history=(), observa
                 elif not respects_carry(digits, details):
                     rejection = "inconsistent_wheel_carry"
                 else:
-                    rejection = None
+                    rejection = next((candidate.exclusion for candidate in combination if candidate.exclusion), None)
                 if rejection:
                     eliminate(note, combination, rejection)
                     continue
