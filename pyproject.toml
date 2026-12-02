@@ -1,6 +1,6 @@
 [project]
 name = "waterwatch"
-version = "0.15.1"
+version = "0.15.2"
 requires-python = ">=3.12"
 description = "Local-first mechanical water meter camera and OCR service"
 

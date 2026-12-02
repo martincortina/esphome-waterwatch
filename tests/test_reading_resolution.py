@@ -3,8 +3,16 @@ from datetime import timedelta
 import pytest
 
 from server.home_assistant import CameraCollector
-from server.models import ImageSource, MeterConfig, micro_m3, timestamp, utcnow
-from server.ocr import Recognition
+from server.models import (
+    ROI,
+    ImageSource,
+    MeterConfig,
+    VisualReference,
+    micro_m3,
+    timestamp,
+    utcnow,
+)
+from server.ocr import Pipeline, Recognition
 from server.reading_resolution import Observation, resolve_reading
 
 
@@ -93,13 +101,23 @@ def test_needle_near_tick_resolves_only_when_supported_and_bounds_eliminate_a_se
     assert audit["proposed_value"] == "00420.8743"
 
 
-def test_second_photo_may_advance_and_can_resolve_a_competing_hypothesis():
+def test_second_photo_can_advance_after_independent_resolution():
     observation = Observation(420874200, utcnow() - timedelta(seconds=2), "earlier")
     cfg = MeterConfig(id="water", name="Water", decimal_places=4, min_confidence=.8, max_rate_lph=80)
-    candidate = reading("00420.87?3", {7: (views(("4", .94), ("6", .94)), views(("4", .95), ("6", .93)))})
+    candidate = reading("00420.87?3", {7: (views(("4", .94)), views(("4", .95)))})
     _, value, reason, _, audit = run(candidate, observation=observation, cfg=cfg)
     assert (value, reason) == (420874300, "accepted")
-    assert audit["eliminated"] == {"inconsistent_with_previous_photo": 1}
+    assert audit["status"] == "confirmed"
+
+
+def test_provisional_reading_cannot_make_its_own_ambiguous_confirmation():
+    observation = Observation(420874400, utcnow() - timedelta(seconds=2), "earlier")
+    pointer = (8, {"analog_views":[{"phase":3.98,"score":.94,"uncertainty":.13},
+                                 {"phase":3.91,"score":.95,"uncertainty":.13}]})
+    candidate = reading("00420.874?", {}, dial=pointer)
+    _, value, reason, _, audit = run(candidate, observation=observation)
+    assert value is None and reason == "ambiguous_digit"
+    assert audit["viable_count"] == 2 and audit["selected_value"] is None
 
 
 def test_hard_flow_limit_holds_after_confirmation_and_long_gap_can_exceed_review_threshold():
@@ -173,6 +191,30 @@ def test_dark_pointer_tip_needs_radial_support_and_calibration_on_the_same_side(
     calibrated[1]["phase"] = 3.93
     tip[0]["radial_support"] = tip[1]["radial_support"] = .82
     assert run(candidate)[4]["viable_count"] == 2
+
+
+def test_pointer_tip_and_precise_position_can_veto_opposite_sector_reference(image, monkeypatch):
+    position = {"analog_views":[{"phase":3.9,"score":.94,"uncertainty":.13}, {"phase":3.89,"score":.95,"uncertainty":.13}],
+                "pointer_position_verified":True,"analog_policy":"verified_pointer_shape"}
+    tip = [{"phase":phase,"score":.67,"radial_support":.92} for phase in (3.83,3.8,3.82,3.81)]
+    monkeypatch.setattr("server.ocr.recognize_pointer", lambda *args: position)
+    monkeypatch.setattr("server.ocr.recognize_sector", lambda *args: {"results":[("4",.94),("4",.98)],
+        "analog_policy":"verified_sector_consensus"})
+    monkeypatch.setattr("server.ocr.pointer_tip_evidence", lambda *args: tip)
+    cfg = MeterConfig(id="water",name="Water",decimal_places=1,rois=[ROI(x=0,y=0,w=.5,h=1),
+        ROI(x=.5,y=0,w=.5,h=1,kind="analog",visual_references=[VisualReference(id="a"*32,value=4,kind="sector")])])
+
+    class Text:
+        def digit(self, _patch):
+            return "1",.98
+
+    result = Pipeline(Text(),recognition_loader=lambda _cfg,_index:[object()]).run(image,cfg)
+    assert result.raw_value == "1.?"
+    assert result.details["digits"][1]["rejected_sector_reference"] == "4"
+    assert result.details["digits"][1]["pointer_tip_views"] == tip
+    monkeypatch.setattr("server.ocr.recognize_sector", lambda *args: {"results":[("4",.99),("4",.99)],
+        "analog_policy":"verified_sector_reference"})
+    assert Pipeline(Text(),recognition_loader=lambda _cfg,_index:[object()]).run(image,cfg).raw_value == "1.4"
 
 
 def test_better_agreeing_exposure_and_glyph_are_not_penalized_by_a_weaker_view():

@@ -4,6 +4,7 @@ Two annular bands must identify the same directional pointer. The returned score
 measures geometric separation from competing rays, not an accuracy probability.
 """
 import math
+from statistics import median
 
 import cv2
 import numpy as np
@@ -95,3 +96,29 @@ def pointer_tip_evidence(patch, cfg):
     masks = [np.clip((lab - 127) / 12, 0, 1), np.clip(red_minus_green / 22, 0, 1)]
     return [band_evidence(mask, cfg, inner, outer) for mask in masks
             for inner, outer in ((.55, .88), (.65, .94))]
+
+
+def dial_tip_sector(tip, calibrated):
+    # The tip can sharpen a *calibrated* estimate when colour changes broaden
+    # its interval. Keep a margin from the tick and retain any conflict.
+    if len(tip) != 4 or len(calibrated) != 2 or any(v.get("uncertainty", 1) > .2 for v in calibrated):
+        return None
+    # Three usable views still cover both colour representations and bands.
+    # A weaker peak can contribute only with strong radial paint support.
+    tip = [v for v in tip if (v["score"] >= .58 and v["radial_support"] >= .78)
+           or (v["score"] >= .5 and v["radial_support"] >= .85)]
+    if len(tip) < 3:
+        return None
+    anchor = calibrated[0]["phase"]
+    nearby = [anchor + (v["phase"] - anchor + 5) % 10 - 5 for v in tip]
+    center = median(nearby)
+    if max(abs(phase - center) for phase in nearby) > .06:
+        return None
+    if any(abs((center - reference["phase"] + 5) % 10 - 5) > .22 for reference in calibrated):
+        return None
+    sector = math.floor(center) % 10
+    if any(math.floor(center + margin) % 10 != sector for margin in (-.12, .12)):
+        return None
+    if any(math.floor(reference["phase"]) % 10 != sector for reference in calibrated):
+        return None
+    return str(sector)

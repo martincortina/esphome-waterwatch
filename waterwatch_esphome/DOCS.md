@@ -522,7 +522,10 @@ uncertain, a proposed reading needs confirmation, or a confident reading
 violates the physical history bounds. Each flash has its own timeout and
 cleanup. If the third photo provides the first eligible proposal, one more
 photo can confirm it. The final digits all need optical evidence in the
-selected image.
+selected image. A proposal from a previous photo cannot resolve a competing
+hypothesis in its own confirmation frame. When a strong tip measurement and
+the calibrated position contradict a stored sector example, the result stays
+open until separately confirmed.
 Frozen frames and configuration changes stop the capture. Missing baselines
 and invalid timestamps also stop the capture.
 

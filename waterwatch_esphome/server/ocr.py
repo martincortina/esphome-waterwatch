@@ -10,7 +10,7 @@ import numpy as np
 from PIL import Image
 
 from server.alignment import AlignmentError, register
-from server.analog_ocr import pointer_tip_evidence, recognize_dial
+from server.analog_ocr import dial_tip_sector, pointer_tip_evidence, recognize_dial
 from server.models import ROI, MeterConfig
 from server.neural_ocr import ASSIST_VIEWS, NeuralOCREngine, NeuralOCRError
 from server.reference_ocr import (
@@ -410,6 +410,16 @@ class Pipeline:
                     sector = recognize_glare_resistant_dial(color, roi.dial, samples, cfg.min_confidence)
                     if sector is None:
                         sector = recognize_dial_edge_match(color, roi.dial, samples, cfg.min_confidence)
+                # Cross-check weaker glare matches near a tick. A very close
+                # sector match can provide better evidence than an angle model.
+                if (sector is not None and position is not None and diagnostics[-1].get("analog_digit_boundary")
+                        and min(score for _, score in sector["results"]) < .97):
+                    tip = pointer_tip_evidence(color, roi.dial)
+                    tip_digit = dial_tip_sector(tip, position["analog_views"])
+                    if tip_digit is not None and tip_digit != sector["results"][0][0]:
+                        diagnostics[-1]["pointer_tip_views"] = tip
+                        diagnostics[-1]["rejected_sector_reference"] = sector["results"][0][0]
+                        sector = None
                 if sector is not None:
                     diagnostics[-1]["unverified_analog_views"] = diagnostics[-1].pop("analog_views", [])
                     diagnostics[-1].pop("pointer_position_verified", None)
@@ -425,7 +435,8 @@ class Pipeline:
                         diagnostics[-1]["possible_transition"] = [first, following]
                         break
             agreed = results[0][0] is not None and results[0][0] == results[1][0]
-            if roi.kind == "analog" and not agreed and diagnostics[-1].get("pointer_position_verified"):
+            if (roi.kind == "analog" and not agreed and diagnostics[-1].get("pointer_position_verified")
+                    and "pointer_tip_views" not in diagnostics[-1]):
                 diagnostics[-1]["pointer_tip_views"] = pointer_tip_evidence(color, roi.dial)
             if roi.kind == "digit" and not (agreed and min(score for _, score in results) >= cfg.min_confidence):
                 if samples:

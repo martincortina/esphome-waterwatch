@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.15.2
+
+- Require a second independently resolved photo before accepting a provisional reading.
+- Cross-check weaker sector matches when a calibrated pointer tip indicates another sector.
+
 ## 0.15.1
 
 - Use calibrated pointer-tip views to distinguish dial sectors in dark or reflective images.

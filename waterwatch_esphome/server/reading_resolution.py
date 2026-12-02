@@ -7,6 +7,7 @@ from itertools import product
 from math import floor, prod
 from statistics import median
 
+from server.analog_ocr import dial_tip_sector
 from server.models import m3, micro_m3
 from server.validation import max_increase_micro, timestamp_problem, validate
 
@@ -66,32 +67,6 @@ def dial_candidates(views):
             return {}
         sectors.append({str(digit % 10) for digit in range(floor(phase - uncertainty - .08), floor(phase + uncertainty + .08) + 1)})
     return {digit: min(v["score"] for v in views) for digit in sectors[0] & sectors[1]}
-
-
-def dial_tip_sector(tip, calibrated):
-    # The tip can sharpen a *calibrated* estimate when colour changes broaden
-    # its interval. Keep a margin from the tick and retain any conflict.
-    if len(tip) != 4 or len(calibrated) != 2 or any(v.get("uncertainty", 1) > .2 for v in calibrated):
-        return None
-    # Three usable views still cover both colour representations and bands.
-    # A weaker peak can contribute only with strong radial paint support.
-    tip = [v for v in tip if v["score"] >= .58 and v["radial_support"] >= .78
-           or v["score"] >= .5 and v["radial_support"] >= .85]
-    if len(tip) < 3:
-        return None
-    anchor = calibrated[0]["phase"]
-    nearby = [anchor + (v["phase"] - anchor + 5) % 10 - 5 for v in tip]
-    center = median(nearby)
-    if max(abs(phase - center) for phase in nearby) > .06:
-        return None
-    if any(abs((center - reference["phase"] + 5) % 10 - 5) > .22 for reference in calibrated):
-        return None
-    sector = floor(center) % 10
-    if any(floor(center + margin) % 10 != sector for margin in (-.12, .12)):
-        return None
-    if any(floor(reference["phase"]) % 10 != sector for reference in calibrated):
-        return None
-    return str(sector)
 
 
 def mechanical_transition(detail):
@@ -307,14 +282,9 @@ def resolve_reading(result, cfg, captured_at, now, previous, history=(), observa
                 note["flow_lph"] = round((value - previous["value_micro"]) * 3.6 / seconds, 3)
                 note["supported"] = score >= cfg.min_confidence and all(c.corroborated for c in combination)
                 viable.append((note, combination))
-            if observation:
-                agreement = [frame_agrees(micro_m3(note["value"]), captured_at, image_sha256, observation, cfg, decimals)
-                             for note, _ in viable]
-                if any(agreement):
-                    for (note, combination), agrees in zip(viable, agreement, strict=True):
-                        if not agrees:
-                            eliminate(note, combination, "inconsistent_with_previous_photo")
-                    viable = [item for item, agrees in zip(viable, agreement, strict=True) if agrees]
+            # A previous photo is a provisional observation. It can corroborate
+            # an independently resolved current reading, but it cannot remove a
+            # rival in that same frame and then count as its confirmation.
             typical = report["usual_flow_lph"]
             viable.sort(key=lambda item: (-item[0]["score"], abs(item[0]["flow_lph"] - typical) if typical is not None else 0))
             report["hypotheses"] = ([note for note, _ in viable] + report["hypotheses"])[:MAX_DISPLAYED_HYPOTHESES]
