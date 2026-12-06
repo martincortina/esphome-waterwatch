@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.15.3
+
+- Require calibrated glyph evidence before proposing a reading with an uncertain whole-number wheel.
+
 ## 0.15.2
 
 - Require a second independently resolved photo before accepting a provisional reading.

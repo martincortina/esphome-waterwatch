@@ -25,6 +25,7 @@ const reasons = {
   roi_outside_image:"A rotated digit box extends outside the image. Adjust its angle, size or position",
   ambiguous_digit:"Ambiguous digit", poor_image_quality:"Image needs adjustment", unreadable:"Unreadable",
   reading_needs_confirmation:"Needs a second photo", large_step_needs_confirmation:"Large increase needs a second photo",
+  whole_wheel_needs_calibration:"Whole-number wheel needs a verified reference",
   conflicting_captures:"Photos disagree", below_last_reading:"Below the last verified reading",
   above_physical_flow_limit:"Exceeds the maximum flow", inconsistent_wheel_carry:"Inconsistent wheel transition",
   inconsistent_with_previous_photo:"Inconsistent with the previous photo", multiple_plausible:"Several readings remain plausible",

@@ -67,6 +67,25 @@ def test_history_never_fills_an_unobserved_digit_and_typical_flow_never_breaks_a
     assert audit["status"] == "multiple_plausible" and audit["usual_flow_lph"] == 30
 
 
+def test_repeated_model_agreement_cannot_bypass_whole_wheel_calibration():
+    wheel = (4, {"wheel_policy": "calibration_required",
+                 "wheel_views": [{"phase": 7., "completed_digit": "7", "score": .7, "center_score": .86}] * 2})
+    raw = reading("0042?.0252", {4: (views(("7", .96)), views(("7", .84)))}, wheel=wheel)
+    repeated = Observation(micro_m3("00427.0252"), utcnow() - timedelta(seconds=2), "previous")
+    _, value, reason, _, audit = run(raw, previous="00423.4977", elapsed=86400, observation=repeated)
+    assert value is None and reason == "ambiguous_digit"
+    assert "proposed_value" not in audit
+    assert audit["eliminated"] == {"whole_wheel_needs_calibration": 1}
+    assert audit["candidates"]["4"][0]["digit"] == "7"
+
+    raw.details["digits"][4]["glyph_candidates"] = {"4": .91}
+    _, value, reason, _, audit = run(raw, previous="00423.4977", elapsed=86400)
+    assert value is None and reason == "reading_needs_confirmation" and audit["proposed_value"] == "00424.0252"
+    matching = Observation(micro_m3("00424.0251"), utcnow() - timedelta(seconds=2), "previous")
+    _, value, reason, _, audit = run(raw, previous="00423.4977", elapsed=86400, observation=matching)
+    assert (value, reason, audit["selected_value"]) == (424025200, "accepted", "00424.0252")
+
+
 @pytest.mark.parametrize("low,expected", [("8", "00420.5998"), ("1", "00420.5901")])
 def test_wheel_carry_uses_completed_lower_decade_and_wraps(low, expected):
     wheel = (7, {"wheel_views": [{"phase": 9.9, "completed_digit": "9", "score": .92, "center_score": .98},

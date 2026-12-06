@@ -103,7 +103,7 @@ def centered_candidate(views):
     return str(digits[0]), min(view["center_score"] for view in views)
 
 
-def digit_candidates(detail, threshold):
+def digit_candidates(detail, threshold, *, whole_wheel=False):
     if detail.get("status") == "poor_image_quality":
         return []
     verified = winner(detail.get("recognitions", []), threshold)
@@ -146,6 +146,9 @@ def digit_candidates(detail, threshold):
         add("wheel_exposure", {digit: score for digit, score in enhanced.items() if digit in raw_sectors})
 
     candidates = []
+    # A calibrated whole wheel can be obscured by the same reflection on
+    # several frames. Text and phase models share that optical artifact.
+    needs_shape = whole_wheel and detail.get("wheel_policy") == "calibration_required"
     for digit, evidence in scores.items():
         # A selected text result can be derived from either text model. Count
         # it as separate evidence only for adapters that expose no raw views.
@@ -156,7 +159,8 @@ def digit_candidates(detail, threshold):
         # A labelled shape is already supported by distinct photographs. A
         # weaker agreeing model view must not lower that independent score.
         score = max(score, evidence.get("glyph_shape", 0.))
-        candidates.append(DigitCandidate(digit, score, evidence, corroborated))
+        exclusion = "whole_wheel_needs_calibration" if needs_shape and evidence.get("glyph_shape", 0.) < threshold else None
+        candidates.append(DigitCandidate(digit, score, evidence, corroborated, exclusion))
     return sorted(candidates, key=lambda candidate: (-candidate.score, candidate.digit))
 
 
@@ -226,7 +230,9 @@ def resolve_reading(result, cfg, captured_at, now, previous, history=(), observa
     """Return the optical interpretation, validation report and a possible confirmation frame."""
     details = [d for d in result.details.get("digits", []) if d.get("used_for_reading") and "kind" in d]
     decimals = cfg.decimal_places - cfg.ignored_decimal_digits
-    choices = [digit_candidates(d, cfg.min_confidence) for d in details]
+    whole_digits = len(details) - decimals
+    choices = [digit_candidates(d, cfg.min_confidence, whole_wheel=index < whole_digits)
+               for index, d in enumerate(details)]
     corroborate_with_dial(choices, details, cfg.min_confidence)
     report = {"raw_value": result.raw_value, "raw_confidence": result.confidence, "selected_value": None, "resolved_digits": [],
               "candidates": {str(d["digit"]): [vars(c) for c in options] for d, options in zip(details, choices, strict=True)},

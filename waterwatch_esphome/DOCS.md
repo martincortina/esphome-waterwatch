@@ -541,6 +541,12 @@ available photos remain uncertain, the result stays rejected. When testing stabi
 report successful capture cycles separately from total OCR photos and retries;
 100 successful cycles do not mean every individual photo was readable.
 
+A whole-number wheel that requires calibration needs a verified glyph match
+before it can contribute to a proposed reading. A reflection can cause several
+photos to produce the same wrong model result. If the wheel is clear on the
+physical meter, use **Teach a difficult wheel** with independent photos of its
+verified completed digit.
+
 
 ## Photo archive
 
